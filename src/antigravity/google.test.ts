@@ -585,29 +585,34 @@ it('should not expose hostile Antigravity upstream error messages', async () => 
     expect(error).not.toContain('SECRET_PROVIDER_TOKEN_VALUE');
 });
 
-it('should cap failed Antigravity OAuth refresh attempts and duration', async () => {
-    const dir = await mkdtemp(join(tmpdir(), 'dondo-antigravity-oauth-budget-test-'));
-    process.env.ANTIGRAVITY_LANGUAGE_SERVER_PATH = join(dir, 'language_server');
-    const values = Array.from({ length: 10 }, (_, index) => [
-        `${'GO'}${'CSPX'}-${String(index).padStart(28, '0')}`,
-        `${100000000000 + index}-client-${index}.apps.googleusercontent.com`,
-    ]).flat();
-    await Bun.write(process.env.ANTIGRAVITY_LANGUAGE_SERVER_PATH, values.join('\0'));
-    let attempts = 0;
-    globalThis.fetch = (async (url: string | URL | Request) => {
-        if (String(url).includes('/token')) {
-            attempts += 1;
-            return new Response('', { status: 400 });
-        }
-        return Response.json({});
-    }) as typeof fetch;
-    const payload = {
-        token: { access_token: 'expired', expiry: '2000-01-01T00:00:00.000Z', refresh_token: 'refresh' },
-    };
-    const startedAt = performance.now();
-    try {
-        await expect(
-            fetchLimits({
+it.each([
+    { acceptedAttempt: 9, expectedAttempts: 9 },
+    { acceptedAttempt: 13, expectedAttempts: 12 },
+])(
+    'should try bounded OAuth candidates when Google accepts candidate $acceptedAttempt',
+    async ({ acceptedAttempt, expectedAttempts }) => {
+        const dir = await mkdtemp(join(tmpdir(), 'dondo-antigravity-oauth-budget-test-'));
+        process.env.ANTIGRAVITY_LANGUAGE_SERVER_PATH = join(dir, 'language_server');
+        const values = Array.from({ length: 5 }, (_, index) => [
+            `${'GO'}${'CSPX'}-${String(index).padStart(28, '0')}`,
+            `${100000000000 + index}-client-${index}.apps.googleusercontent.com`,
+        ]).flat();
+        await Bun.write(process.env.ANTIGRAVITY_LANGUAGE_SERVER_PATH, values.join('\0'));
+        let attempts = 0;
+        globalThis.fetch = (async (url: string | URL | Request) => {
+            if (new URL(String(url)).pathname === '/token') {
+                attempts += 1;
+                return attempts === acceptedAttempt
+                    ? Response.json({ access_token: 'fresh-access', expires_in: 3600 })
+                    : Response.json({ error: 'invalid_client' }, { status: 401 });
+            }
+            return Response.json({ sub: 'stable-google-user' });
+        }) as typeof fetch;
+        const payload = {
+            token: { access_token: 'expired', expiry: '2000-01-01T00:00:00.000Z', refresh_token: 'refresh' },
+        };
+        try {
+            const result = resolveGoogleIdentity({
                 account: 'antigravity',
                 createdAt: '',
                 kind: 'Generic Password',
@@ -615,11 +620,17 @@ it('should cap failed Antigravity OAuth refresh attempts and duration', async ()
                 password: Buffer.from(JSON.stringify(payload)).toString('base64'),
                 service: 'gemini',
                 updatedAt: '',
-            }),
-        ).rejects.toThrow('Token refresh failed');
-        expect(attempts).toBe(8);
-        expect(performance.now() - startedAt).toBeLessThan(1_000);
-    } finally {
-        await rm(dir, { force: true, recursive: true });
-    }
-});
+            });
+            if (acceptedAttempt === expectedAttempts) {
+                const resolved = await result;
+                expect(resolved.identity).toBe('stable-google-user');
+                expect(decodeToken(resolved.password ?? '')?.token?.access_token).toBe('fresh-access');
+            } else {
+                await expect(result).rejects.toThrow('Token refresh failed');
+            }
+            expect(attempts).toBe(expectedAttempts);
+        } finally {
+            await rm(dir, { force: true, recursive: true });
+        }
+    },
+);

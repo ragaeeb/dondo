@@ -18,7 +18,6 @@ type GoogleRefreshResponse = {
 const REQUEST_TIMEOUT_MS = 15_000;
 const TOKEN_REQUEST_TIMEOUT_MS = 4_000;
 const TOKEN_REFRESH_DEADLINE_MS = 16_000;
-const MAX_OAUTH_ATTEMPTS = 8;
 const EXPIRY_GRACE_MS = 60_000;
 const TOKEN_PREFIX = 'go-keyring-base64:';
 const TOKEN_INFO_URL = 'https://oauth2.googleapis.com/tokeninfo';
@@ -134,7 +133,7 @@ const refreshAccessToken = async (refreshToken: string) => {
 
     let lastStatus = '';
     const deadline = Date.now() + TOKEN_REFRESH_DEADLINE_MS;
-    for (const client of clients.slice(0, MAX_OAUTH_ATTEMPTS)) {
+    for (const client of clients) {
         const remainingMs = deadline - Date.now();
         if (remainingMs <= 0) {
             break;

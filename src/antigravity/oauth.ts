@@ -14,7 +14,7 @@ const isNonEmptyString = (value: string | undefined): value is string => Boolean
 const SCAN_TAIL_BYTES = 512;
 const MAX_LANGUAGE_SERVER_SCAN_BYTES = 192 * 1024 * 1024;
 const MAX_DISCOVERED_VALUES = 64;
-const MAX_CLIENT_CANDIDATES = 8;
+const MAX_CLIENT_CANDIDATES = 12;
 
 type PositionedValue = {
     index: number;
