@@ -62,7 +62,7 @@
                 }
             },
             "nursery": {
-                "useSortedClasses": "on"
+                "useTailwindSortedClasses": "on"
             },
             "style": {
                 "noInferrableTypes": "error",

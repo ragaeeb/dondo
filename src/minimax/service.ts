@@ -9,18 +9,14 @@ import {
 import { createAsyncQueue } from '../async-queue.ts';
 import { MINIMAX_CONFIG_PATH, VAULT_PATH } from '../config.ts';
 import { type CycleNextResult, type CycleSkipReporter, cycleNext, isUnavailableAccountError } from '../cycle.ts';
-import { assertAccountKey, cleanLimitError, publicError } from '../errors.ts';
+import { assertAccountKey, cleanLimitError, isPublicError, publicError } from '../errors.ts';
 import { withPlatformMutationLock } from '../mutation-lock.ts';
 import { readBoundedLocalText, writePrivateFile } from '../storage/file.ts';
 import { readVaultSection, updateVaultSection } from '../storage/vault.ts';
 import type { LimitResult, MinimaxSnapshot, MinimaxVault } from '../types.ts';
 import {
-    checkInMiniMax,
     fetchMiniMaxLimits,
     hydrateMiniMaxConfig,
-    isMiniMaxCheckInFailureDefinitive,
-    isMiniMaxCheckInFailureTolerable,
-    type MiniMaxCheckInResult,
     type MiniMaxConfig,
     miniMaxConfigIdentity,
     parseMiniMaxConfig,
@@ -37,22 +33,6 @@ type MiniMaxLimitUpdate = {
     realUserId?: string;
     sourceLimitVersion: string;
     sourceSnapshotVersion: string;
-};
-
-export type MiniMaxCheckInOutcome = Omit<MiniMaxCheckInResult, 'panel'>;
-
-export type MiniMaxCheckInAllResult = {
-    alreadyClaimed: number;
-    attempted: number;
-    claimed: number;
-    failed: number;
-    unavailable: number;
-};
-
-type MiniMaxCheckInUpdate = {
-    outcome: MiniMaxCheckInOutcome | null;
-    realUserId?: string;
-    tokenIdentity: string;
 };
 
 const queueMiniMaxCycle = createAsyncQueue();
@@ -74,33 +54,7 @@ const isSameConfig = (a: MiniMaxConfig | null, b: MiniMaxConfig | null) => {
     return Boolean(aIdentity && bIdentity && aIdentity === bIdentity);
 };
 
-export const invalidateMiniMaxIdentityLimits = (section: MinimaxVault, tokenIdentity: string) => {
-    let changed = false;
-    for (const [key, snapshot] of Object.entries(section.data)) {
-        if (identity(parseConfig(snapshot.config)) !== tokenIdentity || !section.limits[key]) {
-            continue;
-        }
-        delete section.limits[key];
-        changed = true;
-    }
-    return changed;
-};
-
-const updateMiniMaxIdentityRealUserId = (section: MinimaxVault, tokenIdentity: string, realUserId: string) => {
-    let changed = false;
-    for (const snapshot of Object.values(section.data)) {
-        if (identity(parseConfig(snapshot.config)) !== tokenIdentity || snapshot.realUserId === realUserId) {
-            continue;
-        }
-        snapshot.realUserId = realUserId;
-        changed = true;
-    }
-    return changed;
-};
-
 const isReadableSnapshot = (snapshot: MinimaxSnapshot) => parseConfig(snapshot.config) !== null;
-
-const checkInOutcome = ({ panel: _, ...outcome }: MiniMaxCheckInResult): MiniMaxCheckInOutcome => outcome;
 
 const assertReadableAccount = (section: MinimaxVault, key: string) => {
     if (section.corruptions?.[key]) {
@@ -231,116 +185,11 @@ const refreshMinimaxSnapshot = async (key: string) => {
     return savedSnapshot;
 };
 
-const changedMinimaxDataKeys = (before: MinimaxVault, after: MinimaxVault, tokenIdentity: string) => {
-    const keys = [...new Set([...Object.keys(before.data), ...Object.keys(after.data)])];
-    return keys.filter((key) => {
-        const beforeSnapshot = before.data[key];
-        const afterSnapshot = after.data[key];
-        return (
-            (identity(parseConfig(beforeSnapshot?.config ?? '')) === tokenIdentity ||
-                identity(parseConfig(afterSnapshot?.config ?? '')) === tokenIdentity) &&
-            stateVersion(beforeSnapshot ?? null) !== stateVersion(afterSnapshot ?? null)
-        );
-    });
-};
-
-const changedMinimaxLimitKeys = (before: MinimaxVault, after: MinimaxVault, tokenIdentity: string) => {
-    const keys = [...new Set([...Object.keys(before.limits), ...Object.keys(after.limits)])];
-    return keys.filter((key) => {
-        const snapshot = after.data[key] ?? before.data[key];
-        return (
-            identity(parseConfig(snapshot?.config ?? '')) === tokenIdentity &&
-            stateVersion(before.limits[key] ?? null) !== stateVersion(after.limits[key] ?? null)
-        );
-    });
-};
-
-const assertMinimaxRollbackTargets = (
-    current: MinimaxVault,
-    after: MinimaxVault,
-    changedDataKeys: string[],
-    changedLimitKeys: string[],
-) => {
-    for (const key of changedDataKeys) {
-        if (stateVersion(current.data[key] ?? null) !== stateVersion(after.data[key] ?? null)) {
-            throw new Error('MiniMax vault changed during rollback');
-        }
-    }
-    for (const key of changedLimitKeys) {
-        if (stateVersion(current.limits[key] ?? null) !== stateVersion(after.limits[key] ?? null)) {
-            throw new Error('MiniMax vault changed during rollback');
-        }
-    }
-};
-
-const restoreMinimaxData = (current: MinimaxVault, before: MinimaxVault, changedDataKeys: string[]) => {
-    for (const key of changedDataKeys) {
-        const snapshot = before.data[key];
-        if (snapshot) {
-            current.data[key] = snapshot;
-        } else {
-            delete current.data[key];
-        }
-    }
-};
-
-const restoreMinimaxLimits = (current: MinimaxVault, before: MinimaxVault, changedLimitKeys: string[]) => {
-    for (const key of changedLimitKeys) {
-        const limit = before.limits[key];
-        if (limit) {
-            current.limits[key] = limit;
-        } else {
-            delete current.limits[key];
-        }
-    }
-};
-
-const restoreMinimaxVaultSection = (
-    current: MinimaxVault,
-    before: MinimaxVault,
-    after: MinimaxVault,
-    changedDataKeys: string[],
-    changedLimitKeys: string[],
-) => {
-    assertMinimaxRollbackTargets(current, after, changedDataKeys, changedLimitKeys);
-    restoreMinimaxData(current, before, changedDataKeys);
-    restoreMinimaxLimits(current, before, changedLimitKeys);
-    return { result: undefined };
-};
-
-const rollbackMinimaxVault = async (before: MinimaxVault, after: MinimaxVault, tokenIdentity: string) => {
-    const changedDataKeys = changedMinimaxDataKeys(before, after, tokenIdentity);
-    const changedLimitKeys = changedMinimaxLimitKeys(before, after, tokenIdentity);
-    if (changedDataKeys.length === 0 && changedLimitKeys.length === 0) {
-        return;
-    }
-
-    await updateVaultSection('minimax', (current) =>
-        restoreMinimaxVaultSection(current, before, after, changedDataKeys, changedLimitKeys),
-    );
-};
-
-const persistMinimaxCandidate = async ({ config, key, snapshot }: MiniMaxCandidate, realUserId?: string) => {
+const persistMinimaxCandidate = async ({ config, key, snapshot }: MiniMaxCandidate) => {
     const current = assertReadableAccount(await readVaultSection('minimax'), key);
     if (current.config !== snapshot.config || current.updatedAt !== snapshot.updatedAt) {
         throw publicError(409, 'Saved MiniMax account changed while it was being validated. Try loading it again.');
     }
-    const before = await readVaultSection('minimax');
-    const tokenIdentity = identity(config);
-    const persisted = await updateVaultSection('minimax', (section) => {
-        const currentSnapshot = section.data[key];
-        if (
-            !currentSnapshot ||
-            currentSnapshot.config !== snapshot.config ||
-            currentSnapshot.updatedAt !== snapshot.updatedAt
-        ) {
-            throw publicError(409, 'Saved MiniMax account changed while it was being validated. Try loading it again.');
-        }
-        const identityChanged =
-            tokenIdentity && realUserId ? updateMiniMaxIdentityRealUserId(section, tokenIdentity, realUserId) : false;
-        const limitsChanged = tokenIdentity ? invalidateMiniMaxIdentityLimits(section, tokenIdentity) : false;
-        return { result: section, write: identityChanged || limitsChanged };
-    });
     const previousLiveConfig = await readBoundedLocalText(MINIMAX_CONFIG_PATH);
     const hasOAuthTokens = Boolean(config.tokens.refreshToken?.trim());
     const previousOAuth = hasOAuthTokens ? await readMiniMaxOAuthSidecar() : { credential: null, state: null };
@@ -369,11 +218,6 @@ const persistMinimaxCandidate = async ({ config, key, snapshot }: MiniMaxCandida
                 rollbackFailed = true;
             }
         }
-        try {
-            await rollbackMinimaxVault(before, persisted, tokenIdentity);
-        } catch {
-            rollbackFailed = true;
-        }
         if (rollbackFailed) {
             throw publicError(500, 'MiniMax account load failed and rollback was incomplete');
         }
@@ -381,44 +225,18 @@ const persistMinimaxCandidate = async ({ config, key, snapshot }: MiniMaxCandida
     }
 };
 
-const loadMinimaxMutation = async (key: string) => {
+const loadMinimaxMutation = async (key: string, allowIdentityServiceFailure = false) => {
     const candidate = await readMinimaxCandidate(key);
-    let realUserId: string | undefined;
-    const outcome = checkInOutcome(
-        await checkInMiniMax(candidate.config, {
-            onRealUserIdResolved: (resolved) => {
-                realUserId = resolved;
-            },
-            ...(candidate.snapshot.realUserId ? { realUserId: candidate.snapshot.realUserId } : {}),
-        }),
-    );
-    await persistMinimaxCandidate(candidate, realUserId);
-    return outcome;
+    await resolveMiniMaxRealUserId(candidate.config).catch((error: unknown) => {
+        if (!allowIdentityServiceFailure || !isPublicError(error) || error.status !== 502) {
+            throw error;
+        }
+    });
+    await persistMinimaxCandidate(candidate);
 };
 
 export const loadMinimax = async (key: string) =>
     queueMiniMaxCycle(() => withPlatformMutationLock('minimax', () => loadMinimaxMutation(key)));
-
-const cycleMinimaxCandidate = async (key: string) => {
-    const candidate = await readMinimaxCandidate(key);
-    let realUserId: string | undefined;
-    try {
-        await checkInMiniMax(candidate.config, {
-            onRealUserIdResolved: (resolved) => {
-                realUserId = resolved;
-            },
-            ...(candidate.snapshot.realUserId ? { realUserId: candidate.snapshot.realUserId } : {}),
-        });
-    } catch (error) {
-        if (!isMiniMaxCheckInFailureTolerable(error)) {
-            throw error;
-        }
-    }
-    await persistMinimaxCandidate(candidate, realUserId);
-};
-
-const isUnavailableCycleCandidateError = (error: unknown) =>
-    isMiniMaxCheckInFailureDefinitive(error) || isUnavailableAccountError(error);
 
 export const cycleNextMinimax = async (options: { onSkip?: CycleSkipReporter } = {}): Promise<CycleNextResult> =>
     queueMiniMaxCycle(() =>
@@ -432,8 +250,9 @@ export const cycleNextMinimax = async (options: { onSkip?: CycleSkipReporter } =
             return cycleNext({
                 activeKey,
                 candidateKeys: [...Object.keys(section.data), ...Object.keys(section.corruptions ?? {})],
-                isUnavailable: isUnavailableCycleCandidateError,
-                load: cycleMinimaxCandidate,
+                isUnavailable: (error) =>
+                    isUnavailableAccountError(error) || (isPublicError(error) && error.status === 401),
+                load: (key) => loadMinimaxMutation(key, true),
                 noAvailableMessage: 'No saved MiniMax account could be loaded',
                 onSkip: options.onSkip,
             });
@@ -457,132 +276,6 @@ const deleteMinimaxMutation = async (key: string) => {
 
 export const deleteMinimax = async (key: string) =>
     queueMiniMaxCycle(() => withPlatformMutationLock('minimax', () => deleteMinimaxMutation(key)));
-
-const checkInMinimaxMutation = async (key?: string) => {
-    const safeKey = key ? assertAccountKey(key) : undefined;
-    let configText: string;
-
-    const saved = safeKey ? await refreshMinimaxSnapshot(safeKey) : undefined;
-    if (saved) {
-        configText = saved.config;
-    } else {
-        configText = await liveConfig();
-        const live = parseConfig(configText);
-        if (live) {
-            const refreshed = await refreshMiniMaxConfig(live);
-            if (stateVersion(live) !== stateVersion(refreshed)) {
-                await writeMiniMaxOAuthSidecar(refreshed);
-                configText = JSON.stringify(refreshed);
-            }
-        }
-    }
-
-    const config = parseConfig(configText);
-    if (!config) {
-        throw publicError(404, 'No valid live MiniMax session found. Sign into MiniMax, then save the account.');
-    }
-    let realUserId: string | undefined;
-    const result = await checkInMiniMax(config, {
-        onRealUserIdResolved: (resolved) => {
-            realUserId = resolved;
-        },
-        ...(saved?.realUserId ? { realUserId: saved.realUserId } : {}),
-    });
-    const tokenIdentity = identity(config);
-    if (tokenIdentity && (result.claimed || realUserId)) {
-        await updateVaultSection('minimax', (current) => {
-            const identityChanged = realUserId
-                ? updateMiniMaxIdentityRealUserId(current, tokenIdentity, realUserId)
-                : false;
-            const limitsChanged = result.claimed ? invalidateMiniMaxIdentityLimits(current, tokenIdentity) : false;
-            return { result: undefined, write: identityChanged || limitsChanged };
-        });
-    }
-    return result;
-};
-
-export const checkInMinimax = async (key?: string) =>
-    queueMiniMaxCycle(() => withPlatformMutationLock('minimax', () => checkInMinimaxMutation(key)));
-
-const checkInAllMinimaxMutation = async (): Promise<MiniMaxCheckInAllResult> => {
-    const section = await readVaultSection('minimax');
-    const uniqueConfigs = new Map<string, { key: string; realUserId?: string }>();
-    for (const [key, snapshot] of Object.entries(section.data)) {
-        const config = parseConfig(snapshot.config);
-        const tokenIdentity = identity(config);
-        if (config && tokenIdentity && !uniqueConfigs.has(tokenIdentity)) {
-            uniqueConfigs.set(tokenIdentity, {
-                key,
-                ...(snapshot.realUserId ? { realUserId: snapshot.realUserId } : {}),
-            });
-        }
-    }
-
-    const updates = await boundedMap(
-        [...uniqueConfigs.entries()],
-        async ([tokenIdentity, saved]): Promise<MiniMaxCheckInUpdate> => {
-            let realUserId: string | undefined;
-            try {
-                const snapshot = await refreshMinimaxSnapshot(saved.key);
-                const result = await checkInMiniMax(parseConfig(snapshot.config) as MiniMaxConfig, {
-                    onRealUserIdResolved: (resolved) => {
-                        realUserId = resolved;
-                    },
-                    ...(saved.realUserId ? { realUserId: saved.realUserId } : {}),
-                });
-                return {
-                    outcome: checkInOutcome(result),
-                    ...(realUserId ? { realUserId } : {}),
-                    tokenIdentity,
-                };
-            } catch {
-                return { outcome: null, ...(realUserId ? { realUserId } : {}), tokenIdentity };
-            }
-        },
-        3,
-    );
-    const claimedIdentities = updates.filter((update) => update.outcome?.claimed).map((update) => update.tokenIdentity);
-    if (claimedIdentities.length > 0 || updates.some((update) => update.realUserId)) {
-        await updateVaultSection('minimax', (current) => {
-            let changed = false;
-            for (const update of updates) {
-                if (update.realUserId) {
-                    changed =
-                        updateMiniMaxIdentityRealUserId(current, update.tokenIdentity, update.realUserId) || changed;
-                }
-            }
-            for (const tokenIdentity of claimedIdentities) {
-                changed = invalidateMiniMaxIdentityLimits(current, tokenIdentity) || changed;
-            }
-            return { result: undefined, write: changed };
-        });
-    }
-
-    return updates.reduce<MiniMaxCheckInAllResult>(
-        (summary, update) => {
-            if (!update.outcome) {
-                summary.failed += 1;
-            } else if (update.outcome.claimed) {
-                summary.claimed += 1;
-            } else if (update.outcome.alreadyClaimed) {
-                summary.alreadyClaimed += 1;
-            } else {
-                summary.unavailable += 1;
-            }
-            return summary;
-        },
-        {
-            alreadyClaimed: 0,
-            attempted: updates.length,
-            claimed: 0,
-            failed: 0,
-            unavailable: 0,
-        },
-    );
-};
-
-export const checkInAllMinimax = async (): Promise<MiniMaxCheckInAllResult> =>
-    queueMiniMaxCycle(() => withPlatformMutationLock('minimax', checkInAllMinimaxMutation));
 
 const applyMiniMaxLimitUpdate = (section: MinimaxVault, update: MiniMaxLimitUpdate) => {
     const saved = section.data[update.key];

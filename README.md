@@ -122,17 +122,13 @@ failed stream is aborted so a partial file is not committed. Other browsers use 
 
 ### Platform data
 
-| Platform | Live source restored by Dondo | Cached usage |
-| --- | --- | --- |
-| Antigravity | Default macOS Keychain service/account configured below | Model quotas |
-| Codex | `~/.codex/auth.json` | ChatGPT usage windows |
-| Cline | `~/.cline/data/settings/providers.json` | None |
-| Kiro | `~/.aws/sso/cache/kiro-auth-token.json` plus related profile/registration | Agentic-request usage |
-| MiniMax | `~/Library/Application Support/MiniMax Agent/minimax-agent-config.json` | 5-hour, weekly, and credit balance |
-
-Loading a MiniMax account automatically performs its Daily Check-In before replacing the live configuration. The
-MiniMax toolbar can check in every saved account with concurrency bounded to three; failures are isolated and reported
-only as aggregate counts. Successful claims invalidate affected cached limits so credit balances can be refreshed.
+| Platform    | Live source restored by Dondo                                             | Cached usage                       |
+| ----------- | ------------------------------------------------------------------------- | ---------------------------------- |
+| Antigravity | Default macOS Keychain service/account configured below                   | Model quotas                       |
+| Codex       | `~/.codex/auth.json`                                                      | ChatGPT usage windows              |
+| Cline       | `~/.cline/data/settings/providers.json`                                   | None                               |
+| Kiro        | `~/.aws/sso/cache/kiro-auth-token.json` plus related profile/registration | Agentic-request usage              |
+| MiniMax     | `~/Library/Application Support/MiniMax Agent/minimax-agent-config.json`   | 5-hour, weekly, and credit balance |
 
 Codex snapshots follow the current Codex CLI auth contract: API-key accounts use `auth_mode: "apikey"` and ChatGPT
 accounts use `auth_mode: "chatgpt"`. The historical `auth_mode: "api_key"` spelling is rejected; sign in again with a
@@ -148,30 +144,30 @@ must be deleted before that label can be saved again.
 
 All overrides are optional.
 
-| Variable | Default or behavior |
-| --- | --- |
-| `DONDO_PORT` | Preferred port, default `3000`; takes precedence over `PORT` |
-| `PORT` | Fallback preferred port |
-| `DONDO_DATA_DIR` | `~/Library/Application Support/Dondo` |
-| `DONDO_VAULT` | `vault.json` under `DONDO_DATA_DIR` |
-| `ANTIGRAVITY_SERVICE` | `gemini` |
-| `ANTIGRAVITY_ACCOUNT` | `antigravity` |
-| `ANTIGRAVITY_VERSION` | `2.0.3` request version |
-| `ANTIGRAVITY_PROCESS_NAME` | `Antigravity` |
-| `ANTIGRAVITY_LANGUAGE_SERVER_PATH` | Optional language-server binary used for local OAuth client discovery |
-| `CODEX_AUTH_PATH` | `~/.codex/auth.json` |
-| `CLINE_PROVIDERS_PATH` | `~/.cline/data/settings/providers.json` |
-| `KIRO_AUTH_PATH` | `~/.aws/sso/cache/kiro-auth-token.json` |
-| `KIRO_PROFILE_PATH` | Kiro's macOS global-storage `profile.json` |
-| `KIRO_PROCESS_NAME` | `Kiro` |
-| `KIRO_AUTH_REFRESH_URL` | Kiro desktop session refresh endpoint |
-| `KIRO_USAGE_URL` | Optional usage endpoint override; normally derived from the profile region |
-| `KIRO_USER_AGENT` | `KiroIDE-0.0.0-dondo` |
-| `MINIMAX_CONFIG_PATH` | MiniMax Agent's macOS `minimax-agent-config.json` |
-| `MINIMAX_AGENT_URL` | `https://agent.minimax.io` |
-| `MINIMAX_PLATFORM_URL` | `https://platform.minimax.io` |
-| `MINIMAX_UUID` | Optional MiniMax device UUID override |
-| `MINIMAX_LOCAL_STORAGE_PATH` | `Local Storage/leveldb` beside `MINIMAX_CONFIG_PATH` |
+| Variable                           | Default or behavior                                                        |
+| ---------------------------------- | -------------------------------------------------------------------------- |
+| `DONDO_PORT`                       | Preferred port, default `3000`; takes precedence over `PORT`               |
+| `PORT`                             | Fallback preferred port                                                    |
+| `DONDO_DATA_DIR`                   | `~/Library/Application Support/Dondo`                                      |
+| `DONDO_VAULT`                      | `vault.json` under `DONDO_DATA_DIR`                                        |
+| `ANTIGRAVITY_SERVICE`              | `gemini`                                                                   |
+| `ANTIGRAVITY_ACCOUNT`              | `antigravity`                                                              |
+| `ANTIGRAVITY_VERSION`              | `2.0.3` request version                                                    |
+| `ANTIGRAVITY_PROCESS_NAME`         | `Antigravity`                                                              |
+| `ANTIGRAVITY_LANGUAGE_SERVER_PATH` | Optional language-server binary used for local OAuth client discovery      |
+| `CODEX_AUTH_PATH`                  | `~/.codex/auth.json`                                                       |
+| `CLINE_PROVIDERS_PATH`             | `~/.cline/data/settings/providers.json`                                    |
+| `KIRO_AUTH_PATH`                   | `~/.aws/sso/cache/kiro-auth-token.json`                                    |
+| `KIRO_PROFILE_PATH`                | Kiro's macOS global-storage `profile.json`                                 |
+| `KIRO_PROCESS_NAME`                | `Kiro`                                                                     |
+| `KIRO_AUTH_REFRESH_URL`            | Kiro desktop session refresh endpoint                                      |
+| `KIRO_USAGE_URL`                   | Optional usage endpoint override; normally derived from the profile region |
+| `KIRO_USER_AGENT`                  | `KiroIDE-0.0.0-dondo`                                                      |
+| `MINIMAX_CONFIG_PATH`              | MiniMax Agent's macOS `minimax-agent-config.json`                          |
+| `MINIMAX_AGENT_URL`                | `https://agent.minimax.io`                                                 |
+| `MINIMAX_PLATFORM_URL`             | `https://platform.minimax.io`                                              |
+| `MINIMAX_UUID`                     | Optional MiniMax device UUID override                                      |
+| `MINIMAX_LOCAL_STORAGE_PATH`       | `Local Storage/leveldb` beside `MINIMAX_CONFIG_PATH`                       |
 
 For local development, use repository-relative override paths such as `DONDO_DATA_DIR=./local-data` rather than a real
 application vault.
@@ -191,8 +187,6 @@ The complete route surface is:
 - `POST /api/{platform}/limits/refresh` for Antigravity, Codex, Kiro, and MiniMax with optional
   `{ "key": "label" }`.
 - `POST /api/antigravity/clear` and `POST /api/kiro/clear` with an empty JSON object.
-- `POST /api/minimax/check-in` with optional `{ "key": "label" }`.
-- `POST /api/minimax/check-in-all` with an empty JSON object; its response contains aggregate counts only.
 
 The server accepts at most **16 KiB** per JSON request body, serializes at most **8 MiB** per export attachment, and
 reads at most **16 MiB** from the vault file. Local API traffic is rate limited to 120 requests per 10 seconds.

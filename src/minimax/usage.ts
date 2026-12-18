@@ -65,27 +65,6 @@ type WorkspaceCreditState = WorkspaceState & {
     creditBalance: number;
 };
 
-export type MiniMaxCheckInDay = {
-    dayNo: number;
-    isToday: boolean;
-    points: number;
-    status: number;
-};
-
-export type MiniMaxCheckInPanel = {
-    days: MiniMaxCheckInDay[];
-    scene: number;
-};
-
-export type MiniMaxCheckInResult = {
-    alreadyClaimed: boolean;
-    claimed: boolean;
-    dayNo: number;
-    panel: MiniMaxCheckInPanel;
-    points: number;
-    status: 'claimed' | 'claimable' | 'disabled' | 'upcoming';
-};
-
 export type MiniMaxIdentityOptions = {
     onRealUserIdResolved?: (realUserId: string) => Promise<void> | void;
     realUserId?: string;
@@ -97,8 +76,6 @@ const NO_TOKEN_PLAN_STATUS = 2062;
 const USER_INFO_PATH = '/v1/api/user/info';
 const USER_EXTRA_INFO_PATH = '/matrix/api/v1/user/get_user_extra_info';
 const MEMBERSHIP_PATH = '/matrix/api/v1/commerce/get_membership_info';
-const SIGN_IN_STATUS_PATH = '/minimax-cloud/api/v1/signin/status';
-const SIGN_IN_CLAIM_PATH = '/minimax-cloud/api/v1/signin/claim';
 const SIGNATURE_SECRET = 'I*7Cf%WZ#S&%1RlZJ&C2';
 const LEVELDB_SCAN_TAIL_BYTES = 320;
 const MAX_LEVELDB_FILE_SCAN_BYTES = 16 * 1024 * 1024;
@@ -107,43 +84,7 @@ const MAX_LEVELDB_TOTAL_SCAN_BYTES = 64 * 1024 * 1024;
 const UNIQUE_ID_PATTERN = /UNIQUE[\s\S]{0,220}?([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/iu;
 
 let uniqueUserIdPromise: Promise<string> | undefined;
-type MiniMaxCheckInPending = Promise<{ realUserId: string; result: MiniMaxCheckInResult }>;
-const checkInPromises = new Map<string, MiniMaxCheckInPending>();
 const STALE_IDENTITY = Symbol('minimax-stale-identity');
-const CHECK_IN_FAILURE_KIND = Symbol('minimax-check-in-failure-kind');
-const CHECK_IN_RESPONSE_REJECTION = Symbol('minimax-check-in-response-rejection');
-
-type MiniMaxCheckInFailureKind = 'definitive' | 'transient';
-type MiniMaxCheckInFailure = Error & {
-    [CHECK_IN_FAILURE_KIND]: MiniMaxCheckInFailureKind;
-    [CHECK_IN_RESPONSE_REJECTION]?: true;
-};
-
-const miniMaxCheckInFailure = (
-    message: string,
-    kind: MiniMaxCheckInFailureKind,
-    responseRejected = false,
-): MiniMaxCheckInFailure => {
-    const error = Object.assign(publicError(kind === 'definitive' ? 401 : 502, message), {
-        [CHECK_IN_FAILURE_KIND]: kind,
-    });
-    if (responseRejected) {
-        Object.defineProperty(error, CHECK_IN_RESPONSE_REJECTION, { value: true });
-    }
-    return error;
-};
-
-const isMiniMaxCheckInFailure = (error: unknown): error is MiniMaxCheckInFailure =>
-    error instanceof Error &&
-    ((error as Partial<MiniMaxCheckInFailure>)[CHECK_IN_FAILURE_KIND] === 'definitive' ||
-        (error as Partial<MiniMaxCheckInFailure>)[CHECK_IN_FAILURE_KIND] === 'transient');
-
-export const isMiniMaxCheckInFailureTolerable = (error: unknown) =>
-    isMiniMaxCheckInFailure(error) && error[CHECK_IN_FAILURE_KIND] === 'transient';
-
-export const isMiniMaxCheckInFailureDefinitive = (error: unknown) =>
-    isMiniMaxCheckInFailure(error) && error[CHECK_IN_FAILURE_KIND] === 'definitive';
-
 type StaleIdentityLimitResult = LimitResult & { [STALE_IDENTITY]?: true };
 
 const markStaleIdentity = (result: LimitResult): LimitResult => {
@@ -817,279 +758,21 @@ export const usageToLimitResult = (payload: unknown): LimitResult => {
     return { expires: weekly?.resetTime ?? interval?.resetTime ?? '', models, ok: true, tier: 'MiniMax Code' };
 };
 
-const checkInDay = (rawDay: unknown, dayNumbers: Set<number>): MiniMaxCheckInDay | null => {
-    if (!isRecord(rawDay)) {
-        return null;
-    }
-    const dayNo = typeof rawDay.day_no === 'number' && Number.isFinite(rawDay.day_no) ? rawDay.day_no : undefined;
-    const points = typeof rawDay.points === 'number' && Number.isFinite(rawDay.points) ? rawDay.points : undefined;
-    const status = typeof rawDay.status === 'number' && Number.isFinite(rawDay.status) ? rawDay.status : undefined;
-    if (
-        dayNo === undefined ||
-        points === undefined ||
-        status === undefined ||
-        !Number.isInteger(dayNo) ||
-        !Number.isInteger(status) ||
-        dayNo < 1 ||
-        dayNo > 7 ||
-        dayNumbers.has(dayNo) ||
-        points < 0 ||
-        status < 1 ||
-        status > 4 ||
-        typeof rawDay.is_today !== 'boolean'
-    ) {
-        return null;
-    }
-    dayNumbers.add(dayNo);
-    return {
-        dayNo,
-        isToday: rawDay.is_today,
-        points,
-        status,
-    };
-};
-
-const checkInPanel = (value: unknown): MiniMaxCheckInPanel | null => {
-    if (!isRecord(value)) {
-        return null;
-    }
-    const scene = typeof value.scene === 'number' && Number.isFinite(value.scene) ? value.scene : undefined;
-    const rawDays = Array.isArray(value.days) ? value.days : [];
-    const dayNumbers = new Set<number>();
-    const days = rawDays.flatMap((rawDay) => {
-        const day = checkInDay(rawDay, dayNumbers);
-        return day ? [day] : [];
+export const resolveMiniMaxRealUserId = async (config: MiniMaxConfig) => {
+    const identity = await resolveAgentIdentity(config.tokens.accessToken, miniMaxConfigIdentity(config)).catch(() => {
+        throw publicError(502, 'MiniMax account identity request failed');
     });
-    const claimableDays = days.filter((day) => day.status === 2).length;
-    const todayDays = days.filter((day) => day.isToday).length;
-    return scene === undefined ||
-        !Number.isInteger(scene) ||
-        scene < 0 ||
-        scene > 4 ||
-        rawDays.length !== 7 ||
-        days.length !== 7 ||
-        claimableDays > 1 ||
-        todayDays > 1
-        ? null
-        : { days, scene };
-};
-
-const checkInResponsePayload = async (response: Response, label: string) => {
-    if (response.status === 401 || response.status === 403) {
-        await discardResponse(response);
-        throw miniMaxCheckInFailure('Saved MiniMax access token is expired or rejected', 'definitive');
-    }
-    if (!response.ok) {
-        await discardResponse(response);
-        throw miniMaxCheckInFailure(`MiniMax ${label} request failed with HTTP ${response.status}`, 'transient');
-    }
-    let payload: unknown;
-    try {
-        payload = await readBoundedResponseJson(response, `MiniMax ${label}`);
-    } catch {
-        throw miniMaxCheckInFailure(`MiniMax ${label} response was not valid JSON`, 'transient');
-    }
-    const baseResponse = isRecord(payload) && isRecord(payload.base_resp) ? payload.base_resp : {};
-    const statusCode = finiteNumber(baseResponse.status_code);
-    if (statusCode !== undefined && statusCode !== 0) {
-        throw miniMaxCheckInFailure(`MiniMax ${label} request was rejected`, 'transient', true);
-    }
-    return payload;
-};
-
-const checkInStatus = (status: number): MiniMaxCheckInResult['status'] => {
-    if (status === 2) {
-        return 'claimable';
-    }
-    if (status === 3) {
-        return 'claimed';
-    }
-    if (status === 4) {
-        return 'disabled';
-    }
-    return 'upcoming';
-};
-
-const resolvedIdentity = async (
-    accessToken: string,
-    onResolved?: MiniMaxIdentityOptions['onRealUserIdResolved'],
-    fallbackUserId = '',
-) => {
-    const identity = await resolveAgentIdentity(accessToken, fallbackUserId);
     if (!identity) {
-        throw miniMaxCheckInFailure('Saved MiniMax access token has no readable user identity', 'definitive');
+        throw publicError(401, 'Saved MiniMax access token has no readable user identity');
     }
     if (!('response' in identity)) {
-        await onResolved?.(identity.realUserId);
         return identity.realUserId;
     }
     await discardResponse(identity.response);
     if (identity.response.status === 401 || identity.response.status === 403) {
-        throw miniMaxCheckInFailure('Saved MiniMax access token is expired or rejected', 'definitive');
+        throw publicError(401, 'Saved MiniMax access token is expired or rejected');
     }
-    throw miniMaxCheckInFailure(
-        `MiniMax account identity request failed with HTTP ${identity.response.status}`,
-        'transient',
-    );
-};
-
-export const resolveMiniMaxRealUserId = async (config: MiniMaxConfig) => {
-    return resolvedIdentity(config.tokens.accessToken, undefined, miniMaxConfigIdentity(config));
-};
-
-class MiniMaxCachedIdentityError extends Error {}
-
-const currentCheckIn = async (accessToken: string, realUserId: string, mayRefreshIdentity = false) => {
-    const response = await signedAgentRequest(accessToken, SIGN_IN_STATUS_PATH, 'GET', realUserId);
-    if (!response) {
-        throw miniMaxCheckInFailure('MiniMax account state request failed', 'transient');
-    }
-    if (
-        mayRefreshIdentity &&
-        response.status >= 400 &&
-        response.status < 500 &&
-        response.status !== 401 &&
-        response.status !== 403
-    ) {
-        await discardResponse(response);
-        throw new MiniMaxCachedIdentityError('MiniMax account state request was rejected');
-    }
-    let payload: unknown;
-    try {
-        payload = await checkInResponsePayload(response, 'check-in status');
-    } catch (error) {
-        if (
-            mayRefreshIdentity &&
-            error instanceof Error &&
-            (error as Partial<MiniMaxCheckInFailure>)[CHECK_IN_RESPONSE_REJECTION] === true
-        ) {
-            throw new MiniMaxCachedIdentityError('MiniMax account state request was rejected');
-        }
-        throw error;
-    }
-    const panel = checkInPanel(isRecord(payload) ? payload.data : undefined);
-    if (!panel) {
-        throw miniMaxCheckInFailure('MiniMax check-in status returned no valid schedule', 'transient');
-    }
-    const today = panel.days.find((day) => day.isToday);
-    if (!today) {
-        throw miniMaxCheckInFailure('MiniMax check-in status returned no current day', 'transient');
-    }
-    return { panel, today };
-};
-
-const unclaimedResult = (today: MiniMaxCheckInDay, panel: MiniMaxCheckInPanel): MiniMaxCheckInResult => ({
-    alreadyClaimed: today.status === 3,
-    claimed: false,
-    dayNo: today.dayNo,
-    panel,
-    points: today.points,
-    status: checkInStatus(today.status),
-});
-
-const claimedResult = async (accessToken: string, realUserId: string): Promise<MiniMaxCheckInResult> => {
-    const response = await signedAgentRequest(accessToken, SIGN_IN_CLAIM_PATH, 'POST', realUserId);
-    if (!response) {
-        throw miniMaxCheckInFailure('MiniMax check-in request failed', 'transient');
-    }
-    const payload = await checkInResponsePayload(response, 'check-in claim');
-    const data = isRecord(payload) && isRecord(payload.data) ? payload.data : {};
-    const claimResult = data.claim_result;
-    const claimId = data.claim_id;
-    const dayNo = data.day_no;
-    const expireAtMs = data.expire_at_ms;
-    const points = data.points;
-    const panel = checkInPanel(data.panel);
-    if (
-        typeof claimId !== 'string' ||
-        claimId.length === 0 ||
-        (claimResult !== 1 && claimResult !== 2) ||
-        typeof dayNo !== 'number' ||
-        !Number.isInteger(dayNo) ||
-        dayNo < 1 ||
-        dayNo > 7 ||
-        typeof expireAtMs !== 'number' ||
-        !Number.isFinite(expireAtMs) ||
-        typeof points !== 'number' ||
-        !Number.isFinite(points) ||
-        points < 0 ||
-        !panel
-    ) {
-        throw miniMaxCheckInFailure('MiniMax check-in response did not include a valid claim result', 'transient');
-    }
-    return {
-        alreadyClaimed: claimResult === 2,
-        claimed: claimResult === 1,
-        dayNo,
-        panel,
-        points,
-        status: 'claimed',
-    };
-};
-
-const checkInWithIdentity = async (accessToken: string, realUserId: string, mayRefreshIdentity = false) => {
-    const { panel, today } = await currentCheckIn(accessToken, realUserId, mayRefreshIdentity);
-    if (today.status !== 2) {
-        return unclaimedResult(today, panel);
-    }
-    return claimedResult(accessToken, realUserId);
-};
-
-const performMiniMaxCheckIn = async (
-    accessToken: string,
-    options: MiniMaxIdentityOptions,
-    fallbackUserId = '',
-): Promise<{ realUserId: string; result: MiniMaxCheckInResult }> => {
-    const suppliedRealUserId = options.realUserId?.trim();
-    if (!suppliedRealUserId) {
-        const realUserId = await resolvedIdentity(accessToken, undefined, fallbackUserId);
-        return { realUserId, result: await checkInWithIdentity(accessToken, realUserId) };
-    }
-    try {
-        return {
-            realUserId: suppliedRealUserId,
-            result: await checkInWithIdentity(accessToken, suppliedRealUserId, true),
-        };
-    } catch (error) {
-        if (!(error instanceof MiniMaxCachedIdentityError)) {
-            throw error;
-        }
-        const realUserId = await resolvedIdentity(accessToken, undefined, fallbackUserId);
-        return { realUserId, result: await checkInWithIdentity(accessToken, realUserId) };
-    }
-};
-
-export const checkInMiniMax = async (
-    config: MiniMaxConfig,
-    options: MiniMaxIdentityOptions = {},
-): Promise<MiniMaxCheckInResult> => {
-    const accessToken = config.tokens.accessToken;
-    const tokenIdentity = miniMaxConfigIdentity(config);
-    if (!tokenIdentity) {
-        throw miniMaxCheckInFailure('Saved MiniMax access token has no readable user identity', 'definitive');
-    }
-    const existing = checkInPromises.get(tokenIdentity);
-    if (existing) {
-        const { realUserId, result } = await existing;
-        await options.onRealUserIdResolved?.(realUserId);
-        return result;
-    }
-    const pending = performMiniMaxCheckIn(accessToken, options, tokenIdentity).catch((error: unknown) => {
-        if (isMiniMaxCheckInFailure(error)) {
-            throw error;
-        }
-        throw miniMaxCheckInFailure('MiniMax check-in request failed. Try again.', 'transient');
-    }) as MiniMaxCheckInPending;
-    checkInPromises.set(tokenIdentity, pending);
-    try {
-        const { realUserId, result } = await pending;
-        await options.onRealUserIdResolved?.(realUserId);
-        return result;
-    } finally {
-        if (checkInPromises.get(tokenIdentity) === pending) {
-            checkInPromises.delete(tokenIdentity);
-        }
-    }
+    throw publicError(502, `MiniMax account identity request failed with HTTP ${identity.response.status}`);
 };
 
 const savedTokenRejected = (): LimitResult => ({

@@ -33,8 +33,7 @@ export type ModelLimit = {
 };
 
 export type LimitResult =
-    | { ok: true; tier: string; expires: string; models: Record<string, ModelLimit> }
-    | { ok: false; error: string };
+    { ok: true; tier: string; expires: string; models: Record<string, ModelLimit> } | { ok: false; error: string };
 
 export type LimitCache = {
     fetchedAt: string;

@@ -27,38 +27,8 @@ type AccountState = {
     service?: string;
 };
 
-type MinimaxCheckInResult = {
-    alreadyClaimed: boolean;
-    claimed: boolean;
-    dayNo: number;
-    points: number;
-    status: 'claimed' | 'claimable' | 'disabled' | 'upcoming';
-};
-
-type MinimaxCheckInAllResult = {
-    alreadyClaimed: number;
-    attempted: number;
-    claimed: number;
-    failed: number;
-    unavailable: number;
-};
-
-type LoadResult = {
-    checkIn?: MinimaxCheckInResult;
-    ok: boolean;
-};
-
 type OperationKind =
-    | 'check-in-all'
-    | 'clear'
-    | 'delete'
-    | 'export'
-    | 'initial-load'
-    | 'load'
-    | 'refresh-all'
-    | 'refresh-one'
-    | 'save'
-    | 'sync';
+    'clear' | 'delete' | 'export' | 'initial-load' | 'load' | 'refresh-all' | 'refresh-one' | 'save' | 'sync';
 
 type Operation = {
     key?: string;
@@ -76,25 +46,14 @@ type ClearAction = {
     successStatus: string;
 };
 
-type ToolbarAction = {
-    kind: 'check-in-all';
-    label: string;
-    pendingLabel: string;
-    pendingStatus: string;
-    refreshLimitsAfter?: boolean;
-    run: () => Promise<string>;
-};
-
 type PanelConfig<State extends AccountState> = {
     clear?: ClearAction;
     describeState: (state: State) => string;
     displayName: string;
     instructions?: ComponentChildren;
     limits?: boolean;
-    loadSuccess?: (key: string, result: LoadResult) => string;
     platform: PlatformTab;
     syncResource?: 'auth' | 'config';
-    toolbarActions?: ToolbarAction[];
 };
 
 type PanelViewProps<State extends AccountState> = {
@@ -110,7 +69,6 @@ type PanelViewProps<State extends AccountState> = {
     onRefreshOne: (key: string) => void;
     onSave: (event: Event) => void;
     onSync: (key: string) => void;
-    onToolbarAction: (action: ToolbarAction) => void;
     operation: Operation | null;
     state: State | null;
     status: Status;
@@ -337,12 +295,11 @@ const PanelToolbar = <State extends AccountState>({
     onClear,
     onExport,
     onRefreshAll,
-    onToolbarAction,
     operation,
     state,
 }: Pick<
     PanelViewProps<State>,
-    'busy' | 'config' | 'onClear' | 'onExport' | 'onRefreshAll' | 'onToolbarAction' | 'operation' | 'state'
+    'busy' | 'config' | 'onClear' | 'onExport' | 'onRefreshAll' | 'operation' | 'state'
 >) => (
     <div class="toolbar">
         <div class="muted small">{state ? config.describeState(state) : ''}</div>
@@ -375,17 +332,6 @@ const PanelToolbar = <State extends AccountState>({
                     {operation?.kind === 'refresh-all' ? 'Refreshing…' : 'Refresh limits'}
                 </button>
             ) : null}
-            {config.toolbarActions?.map((action) => (
-                <button
-                    type="button"
-                    key={action.kind}
-                    aria-busy={operation?.kind === action.kind || undefined}
-                    disabled={busy}
-                    onClick={() => onToolbarAction(action)}
-                >
-                    {operation?.kind === action.kind ? action.pendingLabel : action.label}
-                </button>
-            ))}
         </div>
     </div>
 );
@@ -557,9 +503,8 @@ const PlatformAccountPanel = <State extends AccountState>({
 
     const load = (entryKey: string) => {
         void runOperation({ key: entryKey, kind: 'load' }, `Loading ${entryKey}...`, async () => {
-            const result = await api<LoadResult>(`/api/${config.platform}/load`, { key: entryKey });
+            await api(`/api/${config.platform}/load`, { key: entryKey });
             await fetchState('state');
-            return config.loadSuccess?.(entryKey, result) ?? `Loaded ${entryKey}`;
         });
     };
 
@@ -636,16 +581,6 @@ const PlatformAccountPanel = <State extends AccountState>({
         });
     };
 
-    const runToolbarAction = (action: ToolbarAction) => {
-        void runOperation({ kind: action.kind }, action.pendingStatus, async () => {
-            const message = await action.run();
-            if (action.refreshLimitsAfter) {
-                await fetchState('limits').catch(() => undefined);
-            }
-            return message;
-        });
-    };
-
     useEffect(() => {
         if (!active || loaded) {
             return;
@@ -688,7 +623,6 @@ const PlatformAccountPanel = <State extends AccountState>({
             onRefreshOne={refreshOne}
             onSave={save}
             onSync={syncCurrent}
-            onToolbarAction={runToolbarAction}
         />
     );
 };
@@ -733,54 +667,15 @@ const KIRO_CONFIG: PanelConfig<AccountState> = {
     instructions:
         'While signed in, save the current account. Then fully quit Kiro and use Clear live. Reopen Kiro, sign into the next account, and save it. To switch later, quit Kiro, load an account here, then reopen Kiro.',
     limits: true,
-    loadSuccess: (key) => `Loaded ${key}. Reopen Kiro to use it.`,
     platform: 'kiro',
-};
-
-export const minimaxCheckInMessage = (result: MinimaxCheckInResult) => {
-    if (result.claimed) {
-        return `checked in for ${result.points} credits`;
-    }
-    if (result.alreadyClaimed) {
-        return `already checked in today for ${result.points} credits`;
-    }
-    if (result.status === 'disabled') {
-        return 'check-in is disabled today';
-    }
-    if (result.status === 'claimable') {
-        return 'check-in is ready to claim';
-    }
-    return 'check-in is not available yet';
-};
-
-export const minimaxCheckInAllMessage = (result: MinimaxCheckInAllResult) =>
-    `Checked in all MiniMax accounts: ${result.claimed} claimed, ${result.alreadyClaimed} already checked in, ${result.unavailable} unavailable, ${result.failed} failed (${result.attempted} attempted)`;
-
-export const minimaxLoadSuccessMessage = (key: string, result: LoadResult) =>
-    result.checkIn ? `Loaded ${key}; ${minimaxCheckInMessage(result.checkIn)}` : `Loaded ${key}`;
-
-const minimaxCheckInAll = async () => {
-    const result = await api<MinimaxCheckInAllResult>('/api/minimax/check-in-all', {});
-    return minimaxCheckInAllMessage(result);
 };
 
 const MINIMAX_CONFIG: PanelConfig<AccountState> = {
     describeState: (state) => `${state.configPath ?? ''} · ${state.vaultPath}`,
     displayName: 'MiniMax',
     limits: true,
-    loadSuccess: minimaxLoadSuccessMessage,
     platform: 'minimax',
     syncResource: 'config',
-    toolbarActions: [
-        {
-            kind: 'check-in-all',
-            label: 'Check-In for All Accounts',
-            pendingLabel: 'Checking in all…',
-            pendingStatus: 'Checking in all MiniMax accounts...',
-            refreshLimitsAfter: true,
-            run: minimaxCheckInAll,
-        },
-    ],
 };
 
 const PANEL_CONFIGS: Record<PlatformTab, PanelConfig<AccountState>> = {

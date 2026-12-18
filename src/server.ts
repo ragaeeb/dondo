@@ -14,14 +14,7 @@ import { codexState, deleteCodex, loadCodex, saveCodex } from './codex/service.t
 import { APP_VERSION, DATA_DIR, DEV_MODE, HOME_DIR, HOST, KEYCHAIN_PROVIDER, PORT, VAULT_PATH } from './config.ts';
 import { errorMessage, errorStatus, isPublicError, publicError } from './errors.ts';
 import { clearKiro, deleteKiro, kiroState, loadKiro, saveKiro } from './kiro/service.ts';
-import {
-    checkInAllMinimax,
-    checkInMinimax,
-    deleteMinimax,
-    loadMinimax,
-    minimaxState,
-    saveMinimax,
-} from './minimax/service.ts';
+import { deleteMinimax, loadMinimax, minimaxState, saveMinimax } from './minimax/service.ts';
 import { type ExportPlatform, type ExportWalletResult, exportPlatformWallet } from './storage/export.ts';
 import { renderHtml } from './ui/html.ts';
 
@@ -547,30 +540,8 @@ const routes = new Map<string, Route>([
     stateRoute('minimax', minimaxState),
     exportRoute('minimax'),
     limitRefreshRoute('minimax', minimaxState),
-    [
-        'POST /api/minimax/check-in',
-        {
-            handler: async (req) => json(await checkInMinimax(await optionalKey(req))),
-        },
-    ],
-    [
-        'POST /api/minimax/check-in-all',
-        {
-            handler: async (req) => {
-                if (Object.keys(await body(req)).length > 0) {
-                    throw publicError(400, 'JSON body must be empty');
-                }
-                return json(await checkInAllMinimax());
-            },
-        },
-    ],
     keyedMutationRoute('minimax', 'save', saveMinimax),
-    [
-        'POST /api/minimax/load',
-        {
-            handler: async (req) => json({ checkIn: await loadMinimax(await requiredKey(req)), ok: true }),
-        },
-    ],
+    keyedMutationRoute('minimax', 'load', loadMinimax),
     keyedMutationRoute('minimax', 'delete', deleteMinimax),
 ]);
 

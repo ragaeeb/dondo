@@ -39,8 +39,12 @@ button {
     padding: 9px 12px;
 }
 
-button:not(:disabled):hover {
-    filter: brightness(0.98);
+input {
+    flex: 1;
+    min-width: 0;
+    border: 1px solid #d1d5db;
+    border-radius: 6px;
+    padding: 10px 12px;
 }
 
 button:focus-visible,
@@ -54,12 +58,8 @@ button:disabled {
     opacity: 0.55;
 }
 
-input {
-    flex: 1;
-    min-width: 0;
-    border: 1px solid #d1d5db;
-    border-radius: 6px;
-    padding: 10px 12px;
+button:not(:disabled):hover {
+    filter: brightness(0.98);
 }
 
 form,
